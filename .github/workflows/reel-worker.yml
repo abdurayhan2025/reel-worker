@@ -37,7 +37,7 @@ jobs:
       - name: Install dependencies and Chrome libs
         run: |
           npm install
-          npx puppeteer browsers install chrome --install-deps
+          sudo -E env "PATH=$PATH" ./node_modules/.bin/puppeteer browsers install chrome --install-deps
 
       - name: Run Reel Render Worker
         env:
