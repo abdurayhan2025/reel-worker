@@ -583,17 +583,58 @@ async function processViralHookJob(job, tmpDir) {
     return { outMp4, usedHooks };
 }
 
-async function uploadRenderedJob(job, mp4Path, extra = {}) {
+async function publishVideoDirectToFacebook(job, mp4Path) {
+    const fbPageId = String(job.fb_page_id || job.target_page_id || '').trim();
+    const fbToken = String(job.fb_access_token || '').trim();
+    if (!fbPageId || !fbToken) {
+        return null;
+    }
+
     const buf = fs.readFileSync(mp4Path);
+    const sizeMb = (buf.length / (1024 * 1024)).toFixed(2);
+    console.log(`[${job.type}] Uploading rendered MP4 (${sizeMb} MB) from GitHub directly to Facebook Page ${fbPageId}...`);
+
     const fd = new FormData();
-    fd.append('video', new Blob([buf], { type: 'video/mp4' }), path.basename(mp4Path));
-    fd.append('type', job.type);
-    if (job.target_page_id) fd.append('target_page_id', String(job.target_page_id));
-    if (job.post_id) fd.append('post_id', String(job.post_id));
-    if (job.pin_id) fd.append('pin_id', String(job.pin_id));
-    if (job.caption) fd.append('caption', String(job.caption));
-    fd.append('used_hooks', JSON.stringify(extra.usedHooks || []));
-    fd.append('audio_tracks', JSON.stringify((job.audio_tracks || []).map((t) => ({
+    fd.append('source', new Blob([buf], { type: 'video/mp4' }), path.basename(mp4Path));
+    fd.append('description', String(job.caption || ''));
+    fd.append('access_token', fbToken);
+
+    const fbRes = await fetch(`https://graph.facebook.com/v21.0/${encodeURIComponent(fbPageId)}/videos`, {
+        method: 'POST',
+        body: fd,
+    });
+    const text = await fbRes.text();
+    let fbData = {};
+    try {
+        fbData = JSON.parse(text);
+    } catch {
+        return {
+            success: false,
+            publish_error: `Facebook HTTP ${fbRes.status}: ${text.slice(0, 200)}`,
+            token_expired: false,
+        };
+    }
+
+    if (fbRes.ok && fbData.id) {
+        return {
+            success: true,
+            fb_post_id: String(fbData.id),
+        };
+    }
+
+    const errMsg = String(fbData?.error?.message || text || `Facebook HTTP ${fbRes.status}`);
+    const errCode = Number(fbData?.error?.code || 0);
+    const tokenExpired = errCode === 190 || /expired|invalid.*token|session has expired|error validating access token/i.test(errMsg);
+    return {
+        success: false,
+        publish_error: `Video publish error: ${errMsg}`,
+        token_expired: tokenExpired,
+    };
+}
+
+async function uploadRenderedJob(job, mp4Path, extra = {}) {
+    const endpoint = `${APP_URL}/bot/worker/publish?token=${encodeURIComponent(CRON_TOKEN)}`;
+    const audioTracks = (job.audio_tracks || []).map((t) => ({
         title: t.title || 'Track',
         artist: t.artist || '',
         source: t.source || '',
@@ -603,16 +644,75 @@ async function uploadRenderedJob(job, mp4Path, extra = {}) {
         track_key: t.track_key || '',
         sound_key: t.sound_key || '',
         url: t.url || '',
-    }))));
+    }));
 
-    const res = await fetch(`${APP_URL}/bot/worker/publish?token=${encodeURIComponent(CRON_TOKEN)}`, {
+    const directFb = await publishVideoDirectToFacebook(job, mp4Path);
+    if (directFb !== null) {
+        const res = await fetch(endpoint, {
+            method: 'POST',
+            headers: {
+                'Content-Type': 'application/json',
+                Accept: 'application/json',
+                'X-Worker-Source': 'github-actions',
+                'X-Job-Type': String(job.type || ''),
+            },
+            body: JSON.stringify({
+                type: job.type,
+                target_page_id: job.target_page_id ? String(job.target_page_id) : '',
+                post_id: job.post_id ? String(job.post_id) : '',
+                pin_id: job.pin_id ? String(job.pin_id) : '',
+                caption: job.caption ? String(job.caption) : '',
+                fb_post_id: directFb.success ? directFb.fb_post_id : '',
+                publish_error: directFb.success ? '' : directFb.publish_error,
+                token_expired: Boolean(directFb.token_expired),
+                used_hooks: extra.usedHooks || [],
+                audio_tracks: audioTracks,
+            }),
+        });
+        const text = await res.text();
+        let data = {};
+        try {
+            data = JSON.parse(text);
+        } catch {
+            throw new Error(`Callback HTTP ${res.status} non-JSON response: ${text.slice(0, 200)}`);
+        }
+        if (!res.ok || !data.success) {
+            throw new Error(data.message || directFb.publish_error || `Publish failed (HTTP ${res.status})`);
+        }
+        return data;
+    }
+
+    const buf = fs.readFileSync(mp4Path);
+    const sizeMb = (buf.length / (1024 * 1024)).toFixed(2);
+    console.log(`[${job.type}] Uploading rendered MP4 (${sizeMb} MB) via server...`);
+
+    const fd = new FormData();
+    fd.append('video', new Blob([buf], { type: 'video/mp4' }), path.basename(mp4Path));
+    fd.append('type', job.type);
+    if (job.target_page_id) fd.append('target_page_id', String(job.target_page_id));
+    if (job.post_id) fd.append('post_id', String(job.post_id));
+    if (job.pin_id) fd.append('pin_id', String(job.pin_id));
+    if (job.caption) fd.append('caption', String(job.caption));
+    fd.append('used_hooks', JSON.stringify(extra.usedHooks || []));
+    fd.append('audio_tracks', JSON.stringify(audioTracks));
+
+    const res = await fetch(endpoint, {
         method: 'POST',
         headers: {
             'X-Worker-Source': 'github-actions',
+            'X-File-Size': String(buf.length),
+            'X-Job-Type': String(job.type || ''),
+            Accept: 'application/json',
         },
         body: fd,
     });
-    const data = await res.json();
+    const text = await res.text();
+    let data = {};
+    try {
+        data = JSON.parse(text);
+    } catch {
+        throw new Error(`HTTP ${res.status} non-JSON response: ${text.slice(0, 200)}`);
+    }
     if (!res.ok || !data.success) {
         throw new Error(data.message || `Upload HTTP ${res.status}`);
     }
