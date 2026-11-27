@@ -607,6 +607,9 @@ async function uploadRenderedJob(job, mp4Path, extra = {}) {
 
     const res = await fetch(`${APP_URL}/bot/worker/publish?token=${encodeURIComponent(CRON_TOKEN)}`, {
         method: 'POST',
+        headers: {
+            'X-Worker-Source': 'github-actions',
+        },
         body: fd,
     });
     const data = await res.json();
@@ -617,7 +620,11 @@ async function uploadRenderedJob(job, mp4Path, extra = {}) {
 }
 
 async function main() {
-    const jobsRes = await fetch(`${APP_URL}/bot/worker/jobs?token=${encodeURIComponent(CRON_TOKEN)}`);
+    const jobsRes = await fetch(`${APP_URL}/bot/worker/jobs?token=${encodeURIComponent(CRON_TOKEN)}`, {
+        headers: {
+            'X-Worker-Source': 'github-actions',
+        },
+    });
     const payload = await jobsRes.json();
     if (!jobsRes.ok || !payload.success) {
         throw new Error(payload.message || `Failed fetching jobs (HTTP ${jobsRes.status})`);
@@ -630,7 +637,7 @@ async function main() {
 
     const browser = await puppeteer.launch({
         headless: 'new',
-        args: ['--no-sandbox', '--disable-setuid-sandbox'],
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage'],
     });
 
     try {

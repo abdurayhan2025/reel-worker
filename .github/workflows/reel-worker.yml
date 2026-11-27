@@ -11,25 +11,33 @@ concurrency:
 
 jobs:
   render-and-publish:
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
 
     steps:
       - name: Checkout worker
-        uses: actions/checkout@v4
+        uses: actions/checkout@v5
 
       - name: Setup Node.js
-        uses: actions/setup-node@v4
+        uses: actions/setup-node@v5
         with:
-          node-version: '20'
+          node-version: '24'
 
       - name: Install FFmpeg and Bangla fonts
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core fonts-bengali
+          PKGS="ffmpeg fonts-noto-core"
+          for pkg in fonts-beng fonts-lohit-beng-bengali; do
+            if apt-cache show "$pkg" >/dev/null 2>&1; then
+              PKGS="$PKGS $pkg"
+            fi
+          done
+          sudo apt-get install -y $PKGS
 
-      - name: Install dependencies
-        run: npm install
+      - name: Install dependencies and Chrome libs
+        run: |
+          npm install
+          npx puppeteer browsers install chrome --install-deps
 
       - name: Run Reel Render Worker
         env:
